@@ -39,7 +39,6 @@ this program. If not, see <https://www.gnu.org/licenses/>.
 #include "Mission.h"
 #include "Planet.h"
 #include "PlayerInfo.h"
-#include "shader/PointerShader.h"
 #include "Preferences.h"
 #include "shader/RingShader.h"
 #include "Screen.h"
@@ -54,6 +53,7 @@ this program. If not, see <https://www.gnu.org/licenses/>.
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 #include <sstream>
 
 using namespace std;
@@ -129,20 +129,20 @@ namespace {
 	{
 		// We don't need to scroll at all if the selection must be within the viewport. The current
 		// scroll could be non-zero if missions were added/aborted, so return the delta that will reset it.
-		const auto maxViewable = MaxDisplayedMissions(checkVisibility);
-		const auto missionCount = missionList.size();
+		int maxViewable = MaxDisplayedMissions(checkVisibility);
+		int missionCount = missionList.size();
 		if(missionCount < maxViewable)
-			sideScroll = 0;
+			sideScroll = 0.;
 		else
 		{
-			const auto countBefore = static_cast<size_t>(checkVisibility
+			const int countBefore = static_cast<size_t>(checkVisibility
 					? count_if(missionList.begin(), it, [](const Mission &m) { return m.IsVisible(); })
 					: distance(missionList.begin(), it));
 
-			const auto maximumScroll = (missionCount - maxViewable) * 20.;
-			const auto pageScroll = maxViewable * 20.;
-			const auto desiredScroll = countBefore * 20.;
-			const auto bottomOfPage = sideScroll + pageScroll;
+			double maximumScroll = (missionCount - maxViewable) * 20.;
+			double pageScroll = maxViewable * 20.;
+			double desiredScroll = countBefore * 20.;
+			double bottomOfPage = sideScroll + pageScroll;
 			if(desiredScroll < sideScroll)
 			{
 				// Scroll upwards.
@@ -181,12 +181,9 @@ MissionPanel::MissionPanel(PlayerInfo &player)
 	// Select the first available or accepted mission in the currently selected
 	// system, or along the travel plan.
 	if(!FindMissionForSystem(selectedSystem) && player.HasTravelPlan())
-	{
-		const auto &tp = player.TravelPlan();
-		for(auto it = tp.crbegin(); it != tp.crend(); ++it)
-			if(FindMissionForSystem(*it))
+		for(const System *system : player.TravelPlan() | views::reverse)
+			if(FindMissionForSystem(system))
 				break;
-	}
 
 	SetSelectedScrollAndCenter(true);
 }
@@ -224,9 +221,8 @@ MissionPanel::MissionPanel(const MapPanel &panel)
 		&& !(player.GetSystem() != selectedSystem && FindMissionForSystem(player.GetSystem()))
 		&& player.HasTravelPlan())
 	{
-		const auto &tp = player.TravelPlan();
-		for(auto it = tp.crbegin(); it != tp.crend(); ++it)
-			if(FindMissionForSystem(*it))
+		for(const System *system : player.TravelPlan() | views::reverse)
+			if(FindMissionForSystem(system))
 				break;
 	}
 
@@ -292,10 +288,8 @@ void MissionPanel::Draw()
 	const double jumpRange = flagship ? flagship->JumpNavigation().JumpRange() : 0.;
 	const System *previous = player.GetSystem();
 	const vector<const System *> plan = distance.Plan(*selectedSystem);
-	for(auto it = plan.rbegin(); it != plan.rend(); ++it)
+	for(const System *next : plan | views::reverse)
 	{
-		const System *next = *it;
-
 		bool isJump, isWormhole, isMappable;
 		if(!GetTravelInfo(previous, next, jumpRange, isJump, isWormhole, isMappable, nullptr))
 			break;
@@ -359,7 +353,7 @@ void MissionPanel::Draw()
 #endif
 
 	// Now that the mission lists and map elements are drawn, draw the top-most UI elements.
-	DrawKey();
+	DrawMissionKey();
 	DrawMissionInfo();
 	DrawTooltips();
 	FinishDrawing("is missions");
@@ -574,7 +568,7 @@ bool MissionPanel::Click(int x, int y, MouseButton button, int clicks)
 		if((availableIt != available.end() && !Involves(*availableIt, system)) ||
 			(acceptedIt != accepted.end() && !Involves(*acceptedIt, system)))
 		{
-			auto firstExistingIt = find_if(available.begin(), available.end(),
+			auto firstExistingIt = ranges::find_if(available,
 				[&system](const Mission &m) { return Involves(m, system); });
 
 			if(firstExistingIt != available.end())
@@ -584,7 +578,7 @@ bool MissionPanel::Click(int x, int y, MouseButton button, int clicks)
 			}
 			else
 			{
-				firstExistingIt = find_if(accepted.begin(), accepted.end(),
+				firstExistingIt = ranges::find_if(accepted,
 					[&system](const Mission &m) { return m.IsVisible() && Involves(m, system); });
 
 				if(firstExistingIt != accepted.end())
@@ -779,7 +773,7 @@ void MissionPanel::SetSelectedScrollAndCenter(bool immediate)
 
 
 
-void MissionPanel::DrawKey() const
+void MissionPanel::DrawMissionKey() const
 {
 	static const string CONDITIONS[] = {
 		"available",
@@ -958,7 +952,7 @@ Point MissionPanel::DrawList(const list<Mission> &missionList, Point pos, const 
 		if(it->Deadline())
 			SpriteShader::Draw(fast, pos + Point(-4., 8.));
 
-		const Color *color = nullptr;
+		const Color *color;
 		bool canAccept = (&missionList == &available ? it->CanAccept(player) : IsSatisfied(*it));
 		if(!canAccept)
 		{
@@ -1042,7 +1036,7 @@ void MissionPanel::DrawMissionInfo()
 
 
 
-void MissionPanel::DrawTooltips()
+void MissionPanel::DrawTooltips() const
 {
 	if(hoverSort < 0 || !tooltip.ShouldDraw())
 		return;
@@ -1183,17 +1177,17 @@ void MissionPanel::MakeSpaceAndAccept()
 	if(crewToFire > 0)
 		player.Flagship()->AddCrew(-crewToFire);
 
-	for(const auto &it : player.Cargo().Commodities())
+	for(const auto &[commodity, count] : player.Cargo().Commodities())
 	{
 		if(cargoToSell <= 0)
 			break;
 
-		int toSell = min(cargoToSell, it.second);
-		int64_t price = player.GetSystem()->Trade(it.first);
+		int toSell = min(cargoToSell, count);
+		int64_t price = player.GetSystem()->Trade(commodity);
 
-		int64_t basis = player.GetBasis(it.first, toSell);
-		player.AdjustBasis(it.first, -basis);
-		player.Cargo().Remove(it.first, toSell);
+		int64_t basis = player.GetBasis(commodity, toSell);
+		player.AdjustBasis(commodity, -basis);
+		player.Cargo().Remove(commodity, toSell);
 		player.Accounts().AddCredits(toSell * price);
 		cargoToSell -= toSell;
 	}

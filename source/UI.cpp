@@ -27,6 +27,7 @@ this program. If not, see <https://www.gnu.org/licenses/>.
 #include "SDL.h"
 
 #include <algorithm>
+#include <ranges>
 
 using namespace std;
 
@@ -37,6 +38,20 @@ void UI::SetHoverPoint()
 	Point hoverPoint = GetMouse();
 	for(shared_ptr<Panel> &panel : stack)
 		panel->SetHoverPoint(hoverPoint);
+}
+
+
+
+bool UI::CaptureAllKeyboardInput() const
+{
+	return capturingAllKeyboardInput;
+}
+
+
+
+void UI::SetCaptureAllKeyboardInput(bool capture)
+{
+	capturingAllKeyboardInput = capture;
 }
 
 
@@ -52,7 +67,7 @@ bool UI::Handle(const SDL_Event &event)
 	{
 		--it;
 		// Panels that are about to be popped cannot handle any other events.
-		if(count(toPop.begin(), toPop.end(), it->get()))
+		if(ranges::count(toPop, it->get()))
 			continue;
 
 		if(event.type == SDL_MOUSEMOTION)
@@ -148,7 +163,7 @@ void UI::DrawAll()
 	for( ; it != stack.end(); ++it)
 	{
 		// Panels that are about to be popped shouldn't get drawn.
-		if(count(toPop.begin(), toPop.end(), it->get()))
+		if(ranges::count(toPop, it->get()))
 			continue;
 #ifdef ES_SOFT
 		// Only the top panel's buttons can be clicked, unless it lets clicks through to the
@@ -216,10 +231,10 @@ void UI::Pop(const Panel *panel)
 // Remove the given panel and every panel that is higher in the stack.
 void UI::PopThrough(const Panel *panel)
 {
-	for(auto it = stack.rbegin(); it != stack.rend(); ++it)
+	for(auto &it : stack | views::reverse)
 	{
-		toPop.push_back(it->get());
-		if(it->get() == panel)
+		toPop.push_back(it.get());
+		if(it.get() == panel)
 			break;
 	}
 }

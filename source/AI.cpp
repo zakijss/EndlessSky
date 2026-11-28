@@ -20,7 +20,6 @@ this program. If not, see <https://www.gnu.org/licenses/>.
 #include "Command.h"
 #include "ConditionsStore.h"
 #include "DistanceMap.h"
-#include "FighterHitHelper.h"
 #include "Flotsam.h"
 #include "text/Format.h"
 #include "FormationPattern.h"
@@ -30,6 +29,7 @@ this program. If not, see <https://www.gnu.org/licenses/>.
 #include "Government.h"
 #include "Hardpoint.h"
 #include "Hasher.h"
+#include "HitHelper.h"
 #include "JumpType.h"
 #include "image/Mask.h"
 #include "Messages.h"
@@ -64,7 +64,7 @@ using namespace std;
 namespace {
 	bool ShouldCancelAutopilot(const Ship &flagship, const Command &activeCommands)
 	{
-		// If the player issues any of those commands, then any autopilot actions for the player get cancelled.
+		// If the player issues any of those commands, then any autopilot actions for the player get canceled.
 		static const Command cancelers(Command::LAND | Command::JUMP | Command::FLEET_JUMP | Command::BOARD
 			| Command::BACK | Command::FORWARD | Command::LEFT | Command::RIGHT
 			| Command::AUTOSTEER | Command::STOP);
@@ -333,11 +333,11 @@ namespace {
 		// and refuel later. Calculate if it can reach the next refuel.
 		double fuel = fuelCapacity * ship.FuelFraction();
 		const vector<pair<const System *, int>> costs = route.FuelCosts();
-		for(auto it = costs.rbegin(); it != costs.rend(); ++it)
+		for(const auto &[system, cost] : costs | views::reverse)
 		{
 			// If the next system with fuel is outside the range of this ship, should refuel.
-			if(it->first->HasFuelFor(ship))
-				return fuel < it->second;
+			if(system->HasFuelFor(ship))
+				return fuel < cost;
 		}
 
 		// If no system on the way has fuel, refuel if needed to get to the destination.
@@ -346,7 +346,7 @@ namespace {
 
 	// The health remaining before becoming disabled, at which fighters and
 	// other ships consider retreating from battle.
-	const double RETREAT_HEALTH = .25;
+	constexpr double RETREAT_HEALTH = .25;
 
 	bool ShouldFlee(Ship &ship)
 	{
@@ -407,15 +407,27 @@ namespace {
 		return true;
 	}
 
+	bool ShouldSwitchTarget(const shared_ptr<Ship> &target, const Personality &personality)
+	{
+		if(!target || !target->IsTargetable())
+			return true;
+		if(target->IsDisabled() && (personality.Disables()
+				|| (!HitHelper::IsValid(target.get(), nullptr) && !personality.IsVindictive())))
+			return true;
+		if(target->IsFleeing() && personality.IsMerciful())
+			return true;
+		return false;
+	}
+
 	// Constants for the invisible fence timer.
-	const int FENCE_DECAY = 4;
-	const int FENCE_MAX = 600;
+	constexpr int FENCE_DECAY = 4;
+	constexpr int FENCE_MAX = 600;
 
 	// An offset to prevent the ship from being not quite over the point to departure.
-	const double SAFETY_OFFSET = 1.;
+	constexpr double SAFETY_OFFSET = 1.;
 
 	// The minimum speed advantage a ship has to have to consider running away.
-	const double SAFETY_MULTIPLIER = 1.1;
+	constexpr double SAFETY_MULTIPLIER = 1.1;
 
 	// If two ships are within sqrt(SCATTER_TOO_CLOSE) units of one another, they should scatter apart.
 	// If they are within sqrt(SCATTER_TRACK) units of one another, they should keep track of one
@@ -776,9 +788,9 @@ void AI::Step(Command &activeCommands)
 
 	// Allow all formation-positioners to handle their internal administration to
 	// prepare for the next cycle.
-	for(auto &bodyIt : formations)
-		for(auto &positionerIt : bodyIt.second)
-			positionerIt.second.Step();
+	for(auto &bodyIt : formations | views::values)
+		for(auto &positionerIt : bodyIt | views::values)
+			positionerIt.Step();
 
 	const Ship *flagship = player.Flagship();
 	// Step increments from 0 to 62. Using a bitwise and instead of a modulus for the better performance it provides,
@@ -907,17 +919,28 @@ void AI::Step(Command &activeCommands)
 					outfitScans[&*it].insert(&*target);
 			}
 		}
-		if(isPresent && !personality.IsSwarming())
+		// If an NPC is assisting a ship that is not the player's, it will be given the opportunity to
+		// bail out of assisting an ally to instead target a nearby hostile. NPCs will maintain a lock
+		// on assisting the player's ships so that the player doesn't need to repeatedly ask for help.
+		shared_ptr<Ship> shipToAssist = it->GetShipToAssist();
+		if(isPresent && !personality.IsSwarming() && (!shipToAssist || !shipToAssist->IsYours()))
 		{
 			// Each ship only switches targets about twice a second, so that it can
 			// focus on damaging one particular ship.
 			targetTurn = (targetTurn + 1) & 31;
-			if(targetTurn == targetStep || !target || target->IsDestroyed() || (target->IsDisabled() &&
-					(personality.Disables() || (!FighterHitHelper::IsValidTarget(target.get()) && !personality.IsVindictive())))
-					|| (target->IsFleeing() && personality.IsMerciful()) || !target->IsTargetable())
+			if(targetTurn == targetStep || ShouldSwitchTarget(target, personality))
 			{
 				target = FindTarget(*it);
 				it->SetTargetShip(target);
+				// If this ship was in the process of assisting an ally but has switched
+				// to a nearby hostile, cancel the assist request. The assist will be
+				// regained after any hostiles are cleared out. If a friendly target was
+				// returned, then it should be the ship being assisted.
+				if(shipToAssist && target != shipToAssist)
+				{
+					shipToAssist.reset();
+					it->SetShipToAssist(shipToAssist);
+				}
 			}
 		}
 		if(isPresent)
@@ -988,7 +1011,6 @@ void AI::Step(Command &activeCommands)
 
 		// If recruited to assist a ship, follow through on the commitment
 		// instead of ignoring it due to other personality traits.
-		shared_ptr<Ship> shipToAssist = it->GetShipToAssist();
 		if(shipToAssist)
 		{
 			if(shipToAssist->IsDestroyed() || shipToAssist->GetSystem() != it->GetSystem()
@@ -1148,8 +1170,7 @@ void AI::Step(Command &activeCommands)
 				};
 				// Mission ships should only pick amongst ships from the same mission.
 				auto missionIt = it->IsSpecial() && !it->IsYours()
-					? find_if(player.Missions().begin(), player.Missions().end(),
-						[&it](const Mission &m) { return m.HasShip(it); })
+					? ranges::find_if(player.Missions(), [&it](const Mission &m) { return m.HasShip(it); })
 					: player.Missions().end();
 
 				shared_ptr<Ship> newParent;
@@ -1343,7 +1364,7 @@ int64_t AI::EnemyStrength(const Government *government) const
 
 
 // Find nearest landing location.
-const StellarObject *AI::FindLandingLocation(const Ship &ship, const bool refuel)
+const StellarObject *AI::FindLandingLocation(const Ship &ship, bool refuel)
 {
 	const StellarObject *target = nullptr;
 	const System *system = ship.GetSystem();
@@ -1518,10 +1539,10 @@ void AI::AskForHelp(Ship &ship, bool &isStranded, const Ship *flagship)
 
 
 // Determine if the selected ship is physically able to render assistance.
-bool AI::CanHelp(const Ship &ship, const Ship &helper, const bool needsFuel, const bool needsEnergy) const
+bool AI::CanHelp(const Ship &ship, const Ship &helper, bool needsFuel, bool needsEnergy) const
 {
 	// A ship being assisted cannot assist.
-	if(helperList.find(&helper) != helperList.end())
+	if(helperList.contains(&helper))
 		return false;
 
 	// Fighters, drones, and disabled / absent ships can't offer assistance.
@@ -1549,10 +1570,10 @@ bool AI::CanHelp(const Ship &ship, const Ship &helper, const bool needsFuel, con
 
 
 
-bool AI::HasHelper(const Ship &ship, const bool needsFuel, const bool needsEnergy)
+bool AI::HasHelper(const Ship &ship, bool needsFuel, bool needsEnergy)
 {
 	// Do we have an existing ship that was asked to assist?
-	if(helperList.find(&ship) != helperList.end())
+	if(helperList.contains(&ship))
 	{
 		shared_ptr<Ship> helper = helperList[&ship].lock();
 		if(helper && helper->GetShipToAssist().get() == &ship && CanHelp(ship, *helper, needsFuel, needsEnergy))
@@ -1702,7 +1723,7 @@ shared_ptr<Ship> AI::FindTarget(const Ship &ship) const
 		// While those that do, do so only if no "live" enemies are nearby.
 		else
 		{
-			if(any_of(boarders.begin(), boarders.end(), [&ship, &foe](auto &it)
+			if(ranges::any_of(boarders, [&ship, &foe](auto &it)
 					{ return it.first != &ship && it.second == foe; }))
 				continue;
 			range += 2000. * (2 * foe->IsDisabled() - !Has(ship, foe->weak_from_this(), ShipEvent::BOARD));
@@ -1746,6 +1767,13 @@ shared_ptr<Ship> AI::FindTarget(const Ship &ship) const
 
 shared_ptr<Ship> AI::FindNonHostileTarget(const Ship &ship) const
 {
+	// If this ship is already in the process of assisting an ally,
+	// continue to move to assist it.
+	shared_ptr<Ship> assisting = ship.GetShipToAssist();
+	if(assisting)
+		return assisting;
+
+	// Any other non-hostile target will be because this ship is capable of scanning.
 	shared_ptr<Ship> target;
 
 	// A ship may only make up to 6 successful scans (3 ships scanned if the ship
@@ -1773,7 +1801,7 @@ shared_ptr<Ship> AI::FindNonHostileTarget(const Ship &ship) const
 	int shipScanTime = scanTimeIt != scanTime.end() ? scanTimeIt->second : 0;
 	if((cargoScan || outfitScan) && shipScanCount < maxScanCount && shipScanTime < forfeitTime)
 	{
-		// If this ship already has a target, and is in the process of scanning it, prioritise that,
+		// If this ship already has a target, and is in the process of scanning it, prioritize that,
 		// even if the scan time for this ship has exceeded 2.5 minutes.
 		shared_ptr<Ship> oldTarget = ship.GetTargetShip();
 		if(oldTarget && !oldTarget->IsTargetable())
@@ -1982,12 +2010,10 @@ void AI::MoveInFormation(Ship &ship, Command &command)
 	auto &patterns = formations[formationLead];
 
 	// Find the existing FormationPositioner for the pattern, or add one if none exists yet.
-	auto insert = patterns.emplace(piecewise_construct,
-		forward_as_tuple(pattern),
-		forward_as_tuple(formationLead, pattern));
-
 	// Set an iterator to point to the just found or emplaced value.
-	auto it = insert.first;
+	auto it = patterns.emplace(piecewise_construct,
+		forward_as_tuple(pattern),
+		forward_as_tuple(formationLead, pattern)).first;
 
 	// Aggressively try to match the position and velocity for the formation position.
 	const double POSITION_DEADBAND = ship.Radius() * 1.25;
@@ -2181,7 +2207,7 @@ void AI::MoveIndependent(Ship &ship, Command &command)
 			planets.push_back(&origin->Objects().front());
 		}
 
-		set<const System *>::const_iterator it = links.begin();
+		auto it = links.begin();
 		int choice = Random::Int(totalWeight);
 		if(choice < systemTotalWeight)
 		{
@@ -2586,7 +2612,7 @@ double AI::TurnBackward(const Ship &ship)
 // Determine the value to use in Command::SetTurn() to turn the ship towards the desired facing.
 // "precision" is an optional argument corresponding to a value of the dot product of the current and target facing
 // vectors above which no turning should be attempting, to reduce constant, minute corrections.
-double AI::TurnToward(const Ship &ship, const Point &vector, const double precision)
+double AI::TurnToward(const Ship &ship, const Point &vector, double precision)
 {
 	Point facing = ship.Facing().Unit();
 	double cross = vector.Cross(facing);
@@ -2854,12 +2880,12 @@ void AI::Swarm(const Ship &ship, Command &command, const Body &target)
 void AI::KeepStation(const Ship &ship, Command &command, const Body &target)
 {
 	// Constants:
-	static const double MAX_TIME = 600.;
-	static const double LEAD_TIME = 500.;
-	static const double POSITION_DEADBAND = 200.;
-	static const double VELOCITY_DEADBAND = 1.5;
-	static const double TIME_DEADBAND = 120.;
-	static const double THRUST_DEADBAND = .5;
+	static constexpr double MAX_TIME = 600.;
+	static constexpr double LEAD_TIME = 500.;
+	static constexpr double POSITION_DEADBAND = 200.;
+	static constexpr double VELOCITY_DEADBAND = 1.5;
+	static constexpr double TIME_DEADBAND = 120.;
+	static constexpr double THRUST_DEADBAND = .5;
 
 	// Current properties of the two ships:
 	double maxV = ship.MaxVelocity();
@@ -2986,12 +3012,11 @@ void AI::Attack(const Ship &ship, Command &command, const Ship &target, FireComm
 		minSafeDistance = 1.25 * minSafeDistance + totalRadius;
 
 		double approachSpeed = (ship.Velocity() - target.Velocity()).Dot(direction.Unit());
-		double slowdownDistance = 0.;
 		// If this ship can use reverse thrusters, consider doing so.
 		double reverseSpeed = ship.MaxReverseVelocity();
 		bool useReverse = reverseSpeed && (reverseSpeed >= min(target.MaxVelocity(), ship.MaxVelocity())
 				|| target.Velocity().Dot(-direction.Unit()) <= reverseSpeed);
-		slowdownDistance = approachSpeed * approachSpeed / (useReverse ?
+		double slowdownDistance = approachSpeed * approachSpeed / (useReverse ?
 			ship.ReverseAcceleration() : (ship.Acceleration() + 160. / ship.TurnRate())) / 2.;
 
 		// If we're too close, run away.
@@ -3110,16 +3135,16 @@ void AI::DoAppeasing(const shared_ptr<Ship> &ship, double *threshold) const
 		return;
 
 	const auto enemies = GetShipsList(*ship, true);
-	if(none_of(enemies.begin(), enemies.end(), [&ship](const Ship *foe) noexcept -> bool
+	if(ranges::none_of(enemies, [&ship](const Ship *foe) noexcept -> bool
 			{ return !foe->IsDisabled() && foe->GetTargetShip() == ship; }))
 		return;
 
 	int toDump = 11 + (1. - health) * .5 * ship->Cargo().Size();
-	for(auto &&commodity : ship->Cargo().Commodities())
-		if(commodity.second && toDump > 0)
+	for(const auto &[commodity, count] : ship->Cargo().Commodities())
+		if(count && toDump > 0)
 		{
-			int dumped = min(commodity.second, toDump);
-			ship->Jettison(commodity.first, dumped, true);
+			int dumped = min(count, toDump);
+			ship->Jettison(commodity, dumped, true);
 			toDump -= dumped;
 		}
 
@@ -3406,7 +3431,7 @@ bool AI::DoHarvesting(Ship &ship, Command &command) const
 			if(!ship.CanPickUp(*it) || avoid.contains(it.get()))
 				continue;
 			// Only pick up flotsam that is nearby and that you are facing toward. Player escorts should
-			// always attempt to pick up nearby flotsams when they are given a harvest order, and so ignore
+			// always attempt to pick up nearby flotsam when they are given a harvest order, and so ignore
 			// the facing angle check.
 			Point p = it->Position() - ship.Position();
 			double range = p.Length();
@@ -3482,7 +3507,7 @@ bool AI::DoCloak(const Ship &ship, Command &command) const
 	}
 
 	// Otherwise, always cloak if you are in imminent danger.
-	static const double MAX_RANGE = 10000.;
+	static constexpr double MAX_RANGE = 10000.;
 	double range = MAX_RANGE;
 	const Ship *nearestEnemy = nullptr;
 	// Find the nearest targetable, in-system enemy that could attack this ship.
@@ -3626,7 +3651,7 @@ void AI::DoScatter(const Ship &ship, Command &command, bool recheckCloseShips)
 		// This ship isn't close enough to scatter from.
 		if(distanceSquared > SCATTER_TOO_CLOSE)
 			++it;
-		// This ships is very far away. Stop tracking it.
+		// This ship is very far away. Stop tracking it.
 		else if(distanceSquared > SCATTER_TRACK)
 			it = close.erase(it);
 		// Only scatter if the ship has a similar movement profile to you,
@@ -3655,7 +3680,7 @@ void AI::DoScatter(const Ship &ship, Command &command, bool recheckCloseShips)
 
 
 
-bool AI::DoSecretive(Ship &ship, Command &command) const
+bool AI::DoSecretive(const Ship &ship, Command &command) const
 {
 	shared_ptr<Ship> scanningShip;
 	// Figure out if any ship is currently scanning us. If that is the case, move away from it.
@@ -3909,7 +3934,7 @@ void AI::AimTurrets(const Ship &ship, FireCommand &command, bool opportunistic,
 			// Even if the ship's current target ship is beyond maxRange,
 			// or is already disabled, consider aiming at it.
 			if(currentTarget && currentTarget->IsTargetable()
-					&& find(targetBodies.cbegin(), targetBodies.cend(), currentTarget) == targetBodies.cend())
+					&& ranges::find(std::as_const(targetBodies), currentTarget) == targetBodies.cend())
 				targetBodies.push_back(currentTarget);
 		}
 		else
@@ -3925,7 +3950,7 @@ void AI::AimTurrets(const Ship &ship, FireCommand &command, bool opportunistic,
 			if(decor.behavior == Ship::DecorBehavior::MOVING
 				|| (decor.behavior == Ship::DecorBehavior::TARGETING && targetBodies.empty()))
 			{
-				int index = &decor - &ship.Decorations().front();
+				int index = static_cast<int>(&decor - &ship.Decorations().front());
 				double previous = ship.FiringCommands().AimDecor(index);
 				if(!previous && Random::Int(60))
 					continue;
@@ -3945,7 +3970,7 @@ void AI::AimTurrets(const Ship &ship, FireCommand &command, bool opportunistic,
 				if(hardpoint.CanAim(ship))
 				{
 					// Get the index of this weapon.
-					int index = &hardpoint - &ship.Weapons().front();
+					int index = static_cast<int>(&hardpoint - &ship.Weapons().front());
 					double offset = (hardpoint.GetIdleAngle() - hardpoint.GetAngle()).Degrees();
 					command.SetAim(index, offset / hardpoint.TurnRate(ship));
 				}
@@ -3957,7 +3982,7 @@ void AI::AimTurrets(const Ship &ship, FireCommand &command, bool opportunistic,
 				if(hardpoint.CanAim(ship))
 				{
 					// Get the index of this weapon.
-					int index = &hardpoint - &ship.Weapons().front();
+					int index = static_cast<int>(&hardpoint - &ship.Weapons().front());
 					// First, check if this turret is currently in motion. If not,
 					// it only has a small chance of beginning to move.
 					double previous = ship.FiringCommands().Aim(index);
@@ -3983,10 +4008,8 @@ void AI::AimTurrets(const Ship &ship, FireCommand &command, bool opportunistic,
 	else
 		targets.emplace_back(*targetOverride + ship.Position(), ship.Velocity());
 	// Each hardpoint should aim at the target that it is "closest" to hitting.
-	int index = -1;
 	for(const Hardpoint &hardpoint : ship.Weapons())
 	{
-		++index;
 		if(!hardpoint.CanAim(ship))
 			continue;
 		// This is where this projectile fires from.
@@ -4083,6 +4106,7 @@ void AI::AimTurrets(const Ship &ship, FireCommand &command, bool opportunistic,
 		}
 		if(!bestAngle)
 			continue;
+		int index = static_cast<int>(&hardpoint - &ship.Weapons().front());
 		command.SetAim(index, bestAngle / hardpoint.TurnRate(ship));
 		// If the target is within range and close to the current point of aim,
 		// build targeting focus.
@@ -4121,8 +4145,7 @@ void AI::AimTurrets(const Ship &ship, FireCommand &command, bool opportunistic,
 		}
 		if(bestAngle)
 		{
-			// Get the index of this weapon.
-			int index = &decor - &ship.Decorations().front();
+			int index = static_cast<int>(&decor - &ship.Decorations().front());
 			command.SetAimDecor(index, bestAngle / decor.rotationSpeed);
 		}
 	}
@@ -4138,13 +4161,13 @@ void AI::AutoFire(const Ship &ship, FireCommand &command, bool secondary, bool i
 	if(person.IsPacifist() || ship.CannotAct(Ship::ActionType::FIRE))
 		return;
 
-	bool isPlayerEscort = ship.IsYours() && !isFlagship;
-	bool beFrugal = (isPlayerEscort && !escortsUseAmmo);
-	bool hasFuelGeneration = ship.HasFuelGeneration();
-	if(person.IsFrugal() || (isPlayerEscort && escortsAreFrugal && escortsUseAmmo))
+	bool isYours = ship.IsYours();
+	bool beFrugal = (isYours && !escortsUseAmmo);
+	Preferences::EscortRegeneratingAmmoUsage regeneratingUsage = Preferences::RegeneratingAmmoUsage();
+	// If this ship has a frugal personality, then it will only use ammo when it is low on health or being outgunned.
+	bool isFrugalPersonality = person.IsFrugal() || (isYours && escortsAreFrugal && escortsUseAmmo);
+	if(isFrugalPersonality)
 	{
-		// The frugal personality is only active when ships have more than a certain fraction of their total health,
-		// and are not outgunned. The default threshold is 75%.
 		beFrugal = (ship.HealthFraction() > GameData::GetGamerules().UniversalFrugalThreshold());
 		if(beFrugal)
 		{
@@ -4155,7 +4178,8 @@ void AI::AutoFire(const Ship &ship, FireCommand &command, bool secondary, bool i
 		}
 	}
 	// Frugal NPCs that lack any weapons that can be fired while frugal should ignore their frugal behavior.
-	if(beFrugal && !ship.IsYours())
+	bool hasFuelGeneration = ship.SupportsFuelWeaponUsage();
+	if(beFrugal && !isYours)
 	{
 		bool hasUsableWeapon = false;
 		for(const Hardpoint &hardpoint : ship.Weapons())
@@ -4178,7 +4202,7 @@ void AI::AutoFire(const Ship &ship, FireCommand &command, bool secondary, bool i
 	const Government *gov = ship.GetGovernment();
 	bool friendlyOverride = false;
 	bool disabledOverride = false;
-	if(isPlayerEscort)
+	if(isYours)
 	{
 		auto it = orders.find(&ship);
 		if(it != orders.end())
@@ -4218,9 +4242,30 @@ void AI::AutoFire(const Ship &ship, FireCommand &command, bool secondary, bool i
 		if(weapon->Icon() && (!secondary || (includeSecondaries
 				&& !includeSecondaries->contains(hardpoint.GetOutfit()))))
 			return false;
-		// Don't expend ammo or fuel if trying to be frugal.
-		if(beFrugal && (ammo || (weapon->FiringFuel() > 0. && !hasFuelGeneration)))
+		// Don't expend ammo if trying to be frugal.
+		if(beFrugal && ammo)
 			return false;
+		bool usesFuel = weapon->FiringFuel() > 0.;
+		if(usesFuel)
+		{
+			// Don't fire weapons that would leave you without enough fuel to jump
+			// out of the system. An exception to this is if the ship has the staying
+			// personality and will never leave this system.
+			double fuel = ship.FuelLevel() - weapon->FiringFuel();
+			if(fuel < (person.IsStaying() ? 0. : ship.JumpNavigation().JumpFuel()))
+				return false;
+			// Player ships should never use fuel weapons if they're set to never use ammo,
+			// unless they're allowed to freely use regenerating ammo and has sufficient fuel generation.
+			if(isYours && !escortsUseAmmo
+					&& !(regeneratingUsage == Preferences::EscortRegeneratingAmmoUsage::FREELY && hasFuelGeneration))
+				return false;
+			// Fuel may be expended when frugal behavior is active if the ship has
+			// fuel generation. For player ships, the player must also allow escorts
+			// to freely use regenerating ammo while frugal.
+			if(beFrugal && (!hasFuelGeneration
+					|| (isYours && regeneratingUsage == Preferences::EscortRegeneratingAmmoUsage::DEFAULT)))
+				return false;
+		}
 		// No point in sending a firing command to weapons without ammo.
 		if(ammo && ship.OutfitCount(ammo) < weapon->AmmoUsage())
 			return false;
@@ -4230,6 +4275,8 @@ void AI::AutoFire(const Ship &ship, FireCommand &command, bool secondary, bool i
 		return true;
 	};
 
+	// CanFire is checked separately from CanUse in order to determine
+	// which weapons are at least on target.
 	auto CanFire = [&](const Hardpoint &hardpoint) -> bool {
 		if(!hardpoint.IsReady())
 			return false;
@@ -4260,7 +4307,7 @@ void AI::AutoFire(const Ship &ship, FireCommand &command, bool secondary, bool i
 	// Consider the current target if it is not already considered (i.e. it
 	// is a friendly ship and this is a player ship ordered to attack it).
 	if(currentTarget && currentTarget->IsTargetable()
-			&& find(enemies.cbegin(), enemies.cend(), currentTarget.get()) == enemies.cend())
+			&& ranges::find(std::as_const(enemies), currentTarget.get()) == enemies.cend())
 		enemies.push_back(currentTarget.get());
 
 	int index = -1;
@@ -4271,18 +4318,6 @@ void AI::AutoFire(const Ship &ship, FireCommand &command, bool secondary, bool i
 			continue;
 		const Weapon *weapon = hardpoint.GetWeapon();
 
-		// Special case: if the weapon uses fuel, be careful not to spend so much
-		// fuel that you cannot leave the system if necessary.
-		if(weapon->FiringFuel())
-		{
-			double fuel = ship.FuelLevel();
-			fuel -= weapon->FiringFuel();
-			// If the ship is not ever leaving this system, it does not need to
-			// reserve any fuel.
-			bool isStaying = person.IsStaying();
-			if(!secondary || fuel < (isStaying ? 0. : ship.JumpNavigation().JumpFuel()))
-				continue;
-		}
 		// Figure out where this weapon will fire from.
 		Point start = ship.Position() + ship.Facing().Rotate(hardpoint.GetPoint());
 
@@ -4336,7 +4371,7 @@ void AI::AutoFire(const Ship &ship, FireCommand &command, bool secondary, bool i
 			if(target->IsFleeing() && person.IsMerciful())
 				continue;
 			// Don't fire at ships that cannot be hit without targeting.
-			if(target != currentTarget.get() && !FighterHitHelper::IsValidTarget(target))
+			if(target != currentTarget.get() && !HitHelper::IsValid(target, weapon))
 				continue;
 
 			Point p = target->Position() - start;
@@ -4789,7 +4824,7 @@ void AI::MovePlayer(Ship &ship, Command &activeCommands)
 			else
 			{
 				// Sort the list of options in increasing order of desirability.
-				sort(options.begin(), options.end(),
+				ranges::sort(options,
 					[&ship, boardingPriority](const ShipValue &lhs, const ShipValue &rhs)
 					{
 						if(boardingPriority == Preferences::BoardingPriority::PROXIMITY)
@@ -4804,7 +4839,7 @@ void AI::MovePlayer(Ship &ship, Command &activeCommands)
 				);
 
 				// Pick the (next) most desirable option.
-				auto it = !target ? options.end() : find_if(options.begin(), options.end(),
+				auto it = !target ? options.end() : ranges::find_if(options,
 					[&target](const ShipValue &lhs) noexcept -> bool { return lhs.first == target.get(); });
 				if(it == options.begin())
 					it = options.end();
@@ -4842,7 +4877,7 @@ void AI::MovePlayer(Ship &ship, Command &activeCommands)
 
 		const StellarObject *target = ship.GetTargetStellar();
 		// Require that the player's planetary target is one of the current system's planets.
-		auto landIt = find(landables.cbegin(), landables.cend(), target);
+		auto landIt = ranges::find(std::as_const(landables), target);
 		if(landIt == landables.cend())
 			target = nullptr;
 
@@ -5055,7 +5090,7 @@ void AI::MovePlayer(Ship &ship, Command &activeCommands)
 			const auto &playerSelectedWeapons = player.SelectedSecondaryWeapons();
 			for(const Hardpoint &hardpoint : ship.Weapons())
 			{
-				if(hardpoint.IsReady() && (playerSelectedWeapons.find(hardpoint.GetOutfit()) != playerSelectedWeapons.end()))
+				if(hardpoint.IsReady() && (playerSelectedWeapons.contains(hardpoint.GetOutfit())))
 					firingCommands.SetFire(index);
 				++index;
 			}
@@ -5274,20 +5309,20 @@ void AI::UpdateStrengths(map<const Government *, int64_t> &strength, const Syste
 	// Strengths of enemies and allies are rebuilt every step.
 	enemyStrength.clear();
 	allyStrength.clear();
-	for(const auto &gov : strength)
+	for(const auto &gov : strength | views::keys)
 	{
 		set<const Government *> allies;
-		for(const auto &enemy : strength)
-			if(enemy.first->IsEnemy(gov.first))
+		for(const auto &[eGov, eStrength] : strength)
+			if(eGov->IsEnemy(gov))
 			{
 				// "Know your enemies."
-				enemyStrength[gov.first] += enemy.second;
-				for(const auto &ally : strength)
-					if(ally.first->IsEnemy(enemy.first) && !allies.contains(ally.first))
+				enemyStrength[gov] += eStrength;
+				for(const auto &[aGov, aStrength] : strength)
+					if(aGov->IsEnemy(eGov) && !allies.contains(aGov))
 					{
 						// "The enemy of my enemy is my friend."
-						allyStrength[gov.first] += ally.second;
-						allies.insert(ally.first);
+						allyStrength[gov] += aStrength;
+						allies.insert(aGov);
 					}
 			}
 	}
@@ -5306,12 +5341,12 @@ void AI::UpdateStrengths(map<const Government *, int64_t> &strength, const Syste
 			continue;
 
 		int64_t &myStrength = shipStrength[it.get()];
-		for(const auto &allies : governmentRosters)
+		for(const auto &[allyGov, allyShips] : governmentRosters)
 		{
 			// If this is not an allied government, its ships will not assist this ship when attacked.
-			if(allies.first->AttitudeToward(gov) <= 0.)
+			if(allyGov->AttitudeToward(gov) <= 0.)
 				continue;
-			for(const auto &ally : allies.second)
+			for(const auto &ally : allyShips)
 				if(!ally->IsDisabled() && ally->Position().Distance(it->Position()) < 2000.)
 					myStrength += ally->Strength();
 		}
@@ -5325,17 +5360,17 @@ void AI::CacheShipLists()
 {
 	allyLists.clear();
 	enemyLists.clear();
-	for(const auto &git : governmentRosters)
+	for(const auto &gov : governmentRosters | views::keys)
 	{
-		allyLists.emplace(git.first, vector<Ship *>());
-		allyLists.at(git.first).reserve(ships.size());
-		enemyLists.emplace(git.first, vector<Ship *>());
-		enemyLists.at(git.first).reserve(ships.size());
-		for(const auto &oit : governmentRosters)
+		allyLists.emplace(gov, vector<Ship *>());
+		allyLists.at(gov).reserve(ships.size());
+		enemyLists.emplace(gov, vector<Ship *>());
+		enemyLists.at(gov).reserve(ships.size());
+		for(const auto &[other, ships] : governmentRosters)
 		{
-			auto &list = git.first->IsEnemy(oit.first)
-					? enemyLists[git.first] : allyLists[git.first];
-			list.insert(list.end(), oit.second.begin(), oit.second.end());
+			auto &list = gov->IsEnemy(other)
+					? enemyLists[gov] : allyLists[gov];
+			list.insert(list.end(), ships.begin(), ships.end());
 		}
 	}
 }
@@ -5361,11 +5396,11 @@ void AI::RegisterDerivedConditions(ConditionsStore &conditions)
 	});
 	conditions["ally strength: "].ProvidePrefixed([this](const ConditionEntry &ce) -> int64_t {
 		const Government *gov = GameData::Governments().Get(ce.NameWithoutPrefix());
-		return gov ? allyStrength[gov] : 0.;
+		return gov ? allyStrength[gov] : 0;
 	});
 	conditions["enemy strength: "].ProvidePrefixed([this](const ConditionEntry &ce) -> int64_t {
 		const Government *gov = GameData::Governments().Get(ce.NameWithoutPrefix());
-		return gov ? enemyStrength[gov] : 0.;
+		return gov ? enemyStrength[gov] : 0;
 	});
 }
 

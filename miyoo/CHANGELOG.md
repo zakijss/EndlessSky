@@ -3,6 +3,18 @@
 Port versions of Endless Sky for the Miyoo Mini Plus. Each one names the upstream version it is
 built on.
 
+## 1.6 (28 November 2026)
+
+Built on Endless Sky 0.11.5 (upstream development branch, 28 November 2026).
+
+- Upstream's last week: Drak Revelations 2, Coalition Powerless missions and message buoys,
+  Syndicate supply fleets to Tarazed, more choices in Riley's mission, fixes to several Free
+  Worlds, Lost Racer and Timothy Radrickson missions.
+- New game rules: take-off protection (no departing into a hostile fleet), captured ships
+  locked by default, and a rule for what jettisoned outfits are worth.
+- Fixes from upstream: the flagship obeys hold fire again, a crash in collision checks, the
+  logbook's down arrow, and NPCs drop an assist request when a hostile turns up.
+
 ## 1.5 (19 November 2026)
 
 Built on Endless Sky 0.11.5 (upstream development branch, 18 November 2026).

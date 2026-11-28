@@ -43,9 +43,9 @@ public:
 	int OutfitsHeight() const;
 
 	virtual void DrawAttributes(const Point &topLeft) const override;
-	virtual void DrawAttributes(const Point &topLeft, const bool sale) const;
+	virtual void DrawAttributes(const Point &topLeft, bool sale) const;
 	// Without the energy and heat table, for layouts that put it elsewhere.
-	void DrawAttributes(const Point &topLeft, const bool sale, const bool energyHeat) const;
+	void DrawAttributes(const Point &topLeft, bool sale, bool energyHeat) const;
 	void DrawEnergyHeat(const Point &topLeft) const;
 	double EnergyHeatHeight() const;
 	void DrawOutfits(const Point &topLeft) const;

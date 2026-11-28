@@ -72,6 +72,8 @@ void Weapon::Load(const DataNode &node)
 			isFused = true;
 		else if(key == "no ship collisions")
 			canCollideShips = false;
+		else if(key == "no disabled ship collisions")
+			canCollideDisabled = false;
 		else if(key == "no asteroid collisions")
 			canCollideAsteroids = false;
 		else if(key == "no minable collisions")
@@ -428,7 +430,7 @@ void Weapon::Load(const DataNode &node)
 	if(homing && !tracking && !opticalTracking && !infraredTracking && !radarTracking)
 	{
 		tracking = 1.;
-		node.PrintTrace("Deprecated use of \"homing\" without use of \"[optical|infrared|radar] tracking.\"");
+		node.PrintTrace(R"(Deprecated use of "homing" without use of "[optical|infrared|radar] tracking.")");
 	}
 
 	// Convert the "live effect" counts from occurrences per projectile lifetime

@@ -156,7 +156,7 @@ void RenderBuffer::SetFadePadding(float top, float bottom, float left, float rig
 
 
 
-void RenderBuffer::Deactivate()
+void RenderBuffer::Deactivate() const
 {
 	if(!isTarget)
 		return;
