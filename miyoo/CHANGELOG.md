@@ -3,6 +3,19 @@
 Port versions of Endless Sky for the Miyoo Mini Plus. Each one names the upstream version it is
 built on.
 
+## 1.7 (7 December 2026)
+
+Built on Endless Sky 0.11.5 (upstream development branch, 5 December 2026).
+
+- Battery warning, in Preferences under Mini Plus: the first low battery alarm comes at 10%, 15%
+  (as before) or 25%, or never. The second is still at 5%.
+- Upstream's last week: missions and events can open or close a planet to you, an outfit or the
+  weapon that killed a ship can change its explosion, the crossfire game rules cover more than
+  fighters, and a new preference lets fleet orders steer the flagship too.
+- Fixes from upstream: locked fighters dock with their carriers again, NPCs that linger no longer
+  chase targets outside their system's fence, and the Free Worlds refugee mission to Humanika no
+  longer appears on pirate planets.
+
 ## 1.6 (28 November 2026)
 
 Built on Endless Sky 0.11.5 (upstream development branch, 28 November 2026).
