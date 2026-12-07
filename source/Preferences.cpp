@@ -235,6 +235,7 @@ const string Preferences::MIYOO_STAY_AWAKE = "miyoo stay awake";
 const string Preferences::MIYOO_SMOOTHING = "miyoo sprite smoothing";
 const string Preferences::MIYOO_SAVE_IN_FLIGHT = "miyoo save in flight";
 const string Preferences::MIYOO_DIM_IDLE = "miyoo dim when idle";
+const string Preferences::MIYOO_BATTERY_WARNING = "miyoo battery warning";
 #endif
 #ifdef _WIN32
 const string Preferences::TITLE_BAR_THEME = "Title bar theme";
@@ -466,6 +467,8 @@ void Preferences::Init()
 	settings[MIYOO_SAVE_IN_FLIGHT] = Setting::OnOff("Save in flight", true);
 	// Seconds without a button press before the screen dims (GameWindowMiyoo: DIM_SECONDS).
 	settings[MIYOO_DIM_IDLE] = Setting::List("Dim when idle", {"off", "30 s", "1 min", "2 min", "5 min"}, 2);
+	// The first low battery warning (GameWindowMiyoo: WarnBattery); the last is always at 5%.
+	settings[MIYOO_BATTERY_WARNING] = Setting::List("Battery warning", {"off", "10%", "15%", "25%"}, 2);
 #else
 	settings[TEXTURE_FILTERING] = Setting::List("Texture filtering", {"nearest", "linear"}, 1, true);
 #endif

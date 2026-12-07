@@ -843,7 +843,9 @@ namespace {
 				warnedAt = 101;
 			return;
 		}
-		if(level > 20)
+		static const int FIRST[] = {0, 10, 15, 25};
+		const int first = FIRST[clamp(Preferences::Index(Preferences::MIYOO_BATTERY_WARNING), 0, 3)];
+		if(level > first + 5)
 			warnedAt = 101;
 		if(level <= BatteryExitLevel() && level > 0)
 		{
@@ -851,7 +853,9 @@ namespace {
 			QuitTo("/tmp/.lowBat");
 			return;
 		}
-		for(const int threshold : {15, 5})
+		if(!first)
+			return;
+		for(const int threshold : {first, 5})
 			if(level <= threshold && warnedAt > threshold)
 			{
 				warnedAt = threshold;

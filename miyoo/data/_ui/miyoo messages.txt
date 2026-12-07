@@ -44,3 +44,6 @@ tip "Save in flight"
 
 tip "Dim when idle"
 	`Dim the screen after this long without a button press; any button brings it back.`
+
+tip "Battery warning"
+	`Warn with an alarm when the battery falls this low, and again at 5%. Off: no warnings; the game still saves and exits when Onion would shut down.`

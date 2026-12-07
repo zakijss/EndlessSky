@@ -405,6 +405,7 @@ public:
 	static const std::string MIYOO_SMOOTHING;
 	static const std::string MIYOO_SAVE_IN_FLIGHT;
 	static const std::string MIYOO_DIM_IDLE;
+	static const std::string MIYOO_BATTERY_WARNING;
 	// The option index of a list setting (Has() only says whether it is non-zero).
 	static int Index(const std::string &name);
 #endif

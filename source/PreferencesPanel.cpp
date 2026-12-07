@@ -763,6 +763,7 @@ void PreferencesPanel::DrawSettings()
 		Preferences::MIYOO_STAY_AWAKE,
 		Preferences::MIYOO_SAVE_IN_FLIGHT,
 		Preferences::MIYOO_DIM_IDLE,
+		Preferences::MIYOO_BATTERY_WARNING,
 #endif
 #ifdef _WIN32
 		"\t",
